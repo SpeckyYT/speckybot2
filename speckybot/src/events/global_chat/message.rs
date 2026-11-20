@@ -60,52 +60,59 @@ impl GCMessage {
     }
 }
 
+fn message_rejections(ctx: &Context, msg: &Message) -> Vec<&'static str> {
+    let mut rejections = Vec::new();
+
+    if !is_owner(msg.author.id.to_string()) {
+        match LAST_MESSAGE_AUTHOR.read() {
+            Ok(last_id) if msg.author.id == *last_id => rejections.push(EMOTES.not_twice),
+            Err(error) => log_event("gc_message", format!("Failed to read last message author: {error}")),
+            Ok(_) => {}
+        }
+    }
+
+    if msg.content.len() > MAX_LINES {
+        rejections.push(EMOTES.too_long);
+    }
+
+    let has_unavailable_emote = EMOTES_REGEX.captures_iter(&msg.content).any(|capture| {
+        capture.get(1)
+        .and_then(|id| id.as_str().parse::<u64>().ok())
+        .map(EmojiId::from)
+        .map(|emote_id|
+            !ctx.cache.guilds().iter()
+            .any(|guild_id| {
+                ctx.cache
+                .guild(*guild_id)
+                .is_some_and(|guild| guild.emojis.contains_key(&emote_id))
+            })
+        )
+        .unwrap_or(false)
+    });
+
+    if has_unavailable_emote {
+        rejections.push(EMOTES.no_external);
+    }
+
+    rejections
+}
+
 pub async fn message(ctx: &Context, msg: &Message) {
     if !*GLOBAL_CHAT { return }
 
     let gc_channels = gc_channels();
     
     if gc_channels.contains(&msg.channel_id) {
-        let edit_lock = EDIT_LOCK.lock();
-
-        let is_last_message_author = match (is_owner(msg.author.id.to_string()), LAST_MESSAGE_AUTHOR.read()) {
-            (true, _) => false,
-            (false, Ok(id)) => msg.author.id == *id,
-            (false, Err(error)) => {
-                log_event("gc_message", format!("Failed to read last message author: {error}"));
-                false
-            },
-        };
-
-        if is_last_message_author {
-            let _ = msg.react(&ctx.http, ReactionType::Unicode(EMOTES.not_twice.to_string())).await;
-            return
+        let rejections = message_rejections(ctx, msg);
+        if !rejections.is_empty() {
+            let _ = msg.react(&ctx.http, ReactionType::Unicode("❌".to_string())).await;
+            join_all(rejections.iter().map(|rejection| {
+                msg.react(&ctx.http, ReactionType::Unicode(rejection.to_string()))
+            })).await;
+            return;
         }
 
-        if msg.content.len() > MAX_LINES {
-            let _ = msg.react(&ctx.http, ReactionType::Unicode(EMOTES.too_long.to_string())).await;
-            return
-        }
-
-        let has_unavailable_emote = EMOTES_REGEX.captures_iter(&msg.content).any(|capture| {
-            capture.get(1)
-            .and_then(|id| id.as_str().parse::<u64>().ok())
-            .map(EmojiId::from)
-            .map(|emote_id|
-                !ctx.cache.guilds().iter()
-                .any(|guild_id| {
-                    ctx.cache
-                    .guild(*guild_id)
-                    .is_some_and(|guild| guild.emojis.contains_key(&emote_id))
-                })
-            )
-            .unwrap_or(false)
-        });
-
-        if has_unavailable_emote {
-            let _ = msg.react(&ctx.http, ReactionType::Unicode(EMOTES.no_external.to_string())).await;
-            return
-        }
+        let edit_lock = EDIT_LOCK.lock().await;
 
         let gc_messages = gc_messages();
 
