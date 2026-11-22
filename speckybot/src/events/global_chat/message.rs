@@ -63,18 +63,22 @@ impl GCMessage {
 fn message_rejections(ctx: &Context, msg: &Message) -> Vec<&'static str> {
     let mut rejections = Vec::new();
 
-    if !is_owner(msg.author.id.to_string()) {
-        match LAST_MESSAGE_AUTHOR.read() {
-            Ok(last_id) if msg.author.id == *last_id => rejections.push(EMOTES.not_twice),
-            Err(error) => log_event("gc_message", format!("Failed to read last message author: {error}")),
-            Ok(_) => {}
-        }
+    // Accept everything if owner
+    if is_owner(msg.author.id.to_string()) { return rejections }
+
+    // Consecutive messages
+    match LAST_MESSAGE_AUTHOR.read() {
+        Ok(last_id) if msg.author.id == *last_id => rejections.push(EMOTES.not_twice),
+        Err(error) => log_event("gc_message", format!("Failed to read last message author: {error}")),
+        Ok(_) => {}
     }
 
-    if msg.content.len() > MAX_LINES {
+    // Message too long
+    if msg.content.lines().count() > MAX_LINES {
         rejections.push(EMOTES.too_long);
     }
 
+    // External emotes
     let has_unavailable_emote = EMOTES_REGEX.captures_iter(&msg.content).any(|capture| {
         capture.get(1)
         .and_then(|id| id.as_str().parse::<u64>().ok())
@@ -89,7 +93,6 @@ fn message_rejections(ctx: &Context, msg: &Message) -> Vec<&'static str> {
         )
         .unwrap_or(false)
     });
-
     if has_unavailable_emote {
         rejections.push(EMOTES.no_external);
     }
